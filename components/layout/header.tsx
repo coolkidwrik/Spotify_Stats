@@ -8,6 +8,7 @@ const LINKS = [
   { targetId: 'clock', label: 'Clock' },
   { targetId: 'sources', label: 'Sources' },
   { targetId: 'covers', label: 'Covers' },
+  { targetId: 'score', label: 'Score' },
 ];
  
 export default function Header() {

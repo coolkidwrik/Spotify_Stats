@@ -21,8 +21,18 @@ export function NowPlayingCard({ initial, lastPlayed, serverNow }: Props) {
  
   // Client-clock reference. Not state.fetchedAt — that's the server's clock,
   // and any skew between the two would offset the bar by the difference.
-  const receivedAt = useRef<number>(Date.now());
+  //
+  // Seeded on mount rather than at the initializer: Date.now() during render
+  // is impure (react-hooks/purity), and useRef has no lazy initializer the
+  // way useState does. 0 is never read — it is only consumed inside the tick
+  // interval below, which first fires 250ms after its effect runs, and
+  // effects execute in declaration order, so the seed lands first.
+  const receivedAt = useRef<number>(0);
   const inFlight = useRef(false);
+
+  useEffect(() => {
+    receivedAt.current = Date.now();
+  }, []);
  
   const refresh = useCallback(async () => {
     if (inFlight.current) return;
@@ -151,12 +161,25 @@ function LastPlayedHero({
   serverNow: number;
 }) {
   // Start from the server's reference time so hydration matches, then go live.
+  //
+  // The handover to the client clock runs on a zero-delay timeout rather than
+  // straight in the effect body. Calling setState synchronously there causes a
+  // cascading render (react-hooks/set-state-in-effect); deferring by one task
+  // does the same job a tick later, which is imperceptible for a label that
+  // reads "3 minutes ago".
+  //
+  // The page is cached for 10 minutes, so serverNow can be that stale on
+  // arrival — which is why this correction exists rather than trusting it.
   const [now, setNow] = useState(serverNow);
  
   useEffect(() => {
-    setNow(Date.now());
-    const id = setInterval(() => setNow(Date.now()), 60_000);
-    return () => clearInterval(id);
+    const sync = () => setNow(Date.now());
+    const first = setTimeout(sync, 0);
+    const id = setInterval(sync, 60_000);
+    return () => {
+      clearTimeout(first);
+      clearInterval(id);
+    };
   }, []);
  
   if (!lastPlayed) {

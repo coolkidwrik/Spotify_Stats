@@ -1,0 +1,61 @@
+# .github/workflows/ci.yml
+#
+# Typecheck, lint and build on every push and pull request.
+#
+# Exists partly so the CI badge in the README points at something real, and
+# partly because this project has twice shipped a change that compiled in
+# isolation but broke the build — a Next.js app has failure modes tsc alone
+# does not catch, such as a server-only module reaching a client component.
+
+name: CI
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+    branches: [main, dev]
+  workflow_dispatch:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      - name: Typecheck
+        run: npx tsc --noEmit
+
+      # Warnings do not fail the job; errors do. There is one outstanding
+      # warning (window.location.href in smoothScrollLink) which is a
+      # deliberate full-page navigation, not a Next.js route change.
+      - name: Lint
+        run: npx eslint .
+
+      # The build renders the page, which queries Postgres. There is no
+      # database in CI, so every query fails — and that is fine: each one
+      # catches its own error and falls back to an empty state, which is
+      # exactly the degradation the app is designed for. The build still
+      # exercises compilation, bundling and the server/client boundary.
+      #
+      # Connection errors in this step's log are expected. A FAILED build is
+      # not.
+      #
+      # The values below are placeholders. Nothing here reaches a real
+      # service: the Spotify calls fail auth and return null by design.
+      - name: Build
+        run: npx next build
+        env:
+          DATABASE_URL: postgres://ci:ci@127.0.0.1:5432/placeholder
+          SPOTIFY_CLIENT_ID: ci-placeholder
+          SPOTIFY_CLIENT_SECRET: ci-placeholder
+          SPOTIFY_REFRESH_TOKEN: ci-placeholder
+          CRON_SECRET: ci-placeholder
