@@ -203,6 +203,10 @@ async function resolveTracks(
     join tracks t on t.track_id = te.track_id
     where te.resolved_at is null
       and te.attempts < ${MAX_ATTEMPTS}
+      -- A hand-entered label outranks anything inferable here, and must
+      -- survive re-queues. Without this, resetting resolved_at to rerun the
+      -- guessers would quietly overwrite manual work.
+      and te.language_source is distinct from 'manual'
     order by te.attempts, te.track_id
     limit ${TRACKS_PER_RUN}
   `;
