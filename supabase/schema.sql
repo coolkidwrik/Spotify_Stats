@@ -1,6 +1,13 @@
 -- schema.sql — the complete current schema, for a fresh install.
 --
--- Create order matters: parents before children, or the foreign keys fail.
+-- Run top to bottom on an empty database and you get the live design,
+-- including everything migrations 002 through 008 added. Create order
+-- matters: parents before children, or the foreign keys fail.
+--
+-- This file mirrors production rather than improving on it. Where a column
+-- has no constraint here it has none in the live database either, even where
+-- one would arguably be better — a fresh install that is stricter than
+-- production is a divergence waiting to surprise you.
 
 
 -- ===========================================================================
@@ -19,10 +26,37 @@ create table if not exists albums (
 );
 
 -- Artists -------------------------------------------------------------------
+--
+-- The three enrichment columns live here rather than in a side table because
+-- the relation is one row per artist either way, and artist_id determines
+-- every column, so this is still BCNF. A separate artist_enrichment table
+-- would be a 1:1 join for no gain.
+--
+-- Artist COUNTRY and MusicBrainz ID are deliberately absent. For a similarity
+-- score they are redundant with tags, which encode the same signal better —
+-- tags capture scene, a country captures a passport. A Swedish artist making
+-- American-sounding indie rock has country=SE and tags 'indie rock', and the
+-- tags are the useful feature. Both are recoverable later from artist_name.
 create table if not exists artists (
   artist_id   text primary key,
-  artist_name text not null
+  artist_name text not null,
+
+  -- Resolution bookkeeping for the Last.fm tag walk.
+  --   ok      — Last.fm returned tags
+  --   partial — resolved cleanly, but Last.fm had nothing to give
+  -- NULL status with resolved_at NULL means never attempted. Intentionally
+  -- unconstrained, matching production.
+  status      text,
+  attempts    smallint not null default 0,
+  resolved_at timestamptz
 );
+
+-- Partial index: the resolver only ever selects pending rows, and gives up
+-- after a few attempts so one permanently broken artist cannot block the
+-- queue forever.
+create index if not exists artists_pending_idx
+  on artists (attempts)
+  where resolved_at is null and attempts < 3;
 
 -- Tracks --------------------------------------------------------------------
 create table if not exists tracks (
@@ -91,6 +125,106 @@ create table if not exists contexts (
 -- Partial index: the resolver only ever queries for pending rows.
 create index if not exists contexts_unresolved_idx
   on contexts (context_uri) where resolved_at is null;
+
+
+-- ===========================================================================
+-- ENRICHMENT — what the music IS, from sources outside Spotify
+-- ===========================================================================
+--
+-- Spotify emptied artist.genres through 2025 and removed audio features, so
+-- everything descriptive now comes from Last.fm (tags) and MusicBrainz
+-- (language, via ISRC). None of it is time-sensitive: track_id and artist_id
+-- are already stored, so any of this can be rebuilt at any point.
+
+-- Track-level enrichment ----------------------------------------------------
+-- One row per track. track_id determines every column. BCNF.
+create table if not exists track_enrichment (
+  track_id    text primary key references tracks(track_id) on delete cascade,
+
+  -- From Spotify GET /tracks/{id}. The join key into MusicBrainz.
+  isrc        text,
+
+  -- MusicBrainz recording MBID, via ISRC lookup.
+  mbid        text,
+
+  -- ISO 639-3. Coverage is the weak point: language lives on the WORK
+  -- (composition), and linking a recording to one is manual editor labour, so
+  -- plenty of recordings have no answer. 'zxx' is MusicBrainz's code for no
+  -- linguistic content, i.e. instrumental.
+  language    text,
+
+  -- Which layer produced `language`, so weak values stay auditable:
+  --   musicbrainz — the linked work's lyrics language (authoritative)
+  --   tag         — inferred from a Last.fm SCENE tag (j-pop, k-pop,
+  --                 bollywood). Scene tags ONLY: a nationality tag such as
+  --                 'swedish' describes the ARTIST, not the lyrics, and
+  --                 mapping those labelled ABBA's "Dancing Queen" Swedish.
+  --   script      — Unicode range of the title (Hangul, Kana, Cyrillic).
+  --                 Cannot separate Latin-script languages, and deliberately
+  --                 refuses Han: kanji, hanzi and hanja share that range, so
+  --                 a kanji-only Japanese title used to come back Mandarin.
+  --   manual      — entered by hand. Outranks every automated source, and the
+  --                 resolver skips these rows entirely, so re-queueing the
+  --                 guessers cannot overwrite them.
+  language_source text check (
+    language_source in ('musicbrainz', 'tag', 'script', 'manual')
+  ),
+
+  -- Resolution bookkeeping. The lesson from the context resolver: never let a
+  -- transient failure permanently close a row.
+  --   ok      — something resolved
+  --   partial — sources answered, but had nothing
+  --   gone    — definitively unresolvable; stop retrying
+  status      text check (status in ('ok', 'partial', 'gone')),
+  attempts    smallint not null default 0,
+  resolved_at timestamptz,
+  last_error  text
+);
+
+create index if not exists track_enrichment_pending_idx
+  on track_enrichment (attempts)
+  where resolved_at is null and attempts < 3;
+
+create index if not exists track_enrichment_isrc_idx
+  on track_enrichment (isrc) where isrc is not null;
+
+-- Tags ----------------------------------------------------------------------
+-- (owner, tag) -> weight. One candidate key, no partial or transitive
+-- dependencies. BCNF.
+--
+-- Relations rather than a text[] column: an array would be a repeating group
+-- inside one cell, the all_artist_ids mistake again.
+--
+-- weight is Last.fm's relevance score, 0-100, normalized so the top tag on
+-- that item is 100. It is RELATIVE, never absolute — on a track with three
+-- taggers one junk entry can score 65. Treat it as ordering within an item,
+-- not as confidence across items.
+create table if not exists track_tags (
+  track_id text not null references tracks(track_id) on delete cascade,
+  tag      text not null,
+  weight   smallint,
+  primary key (track_id, tag)
+);
+
+-- The tag index is the one that matters: every interesting query groups by
+-- tag across many tracks.
+create index if not exists track_tags_tag_idx on track_tags (tag);
+
+-- Artist-level tags. Coverage is dramatically better than track-level — ~97%
+-- of tracks reach a tag through a credited artist, against ~39% carrying tags
+-- of their own — so these hold most of the signal for a similarity score.
+create table if not exists artist_tags (
+  artist_id text not null references artists(artist_id) on delete cascade,
+  tag       text not null,
+  weight    smallint,
+  primary key (artist_id, tag)
+);
+
+create index if not exists artist_tags_tag_idx on artist_tags (tag);
+
+-- NOTE: track_enrichment is seeded by the ingest, not here. queueNewTracks()
+-- inserts a pending row for every track on each run, so a fresh install needs
+-- no backfill step.
 
 
 -- ===========================================================================
@@ -191,12 +325,15 @@ create index if not exists player_samples_recent_idx
 -- Zero policies = no PostgREST access at all. The postgres role used by
 -- DATABASE_URL bypasses RLS, so the app is unaffected. Without this, anyone
 -- holding the anon key — which ships in browsers — could read the lot.
-alter table albums         enable row level security;
-alter table artists        enable row level security;
-alter table tracks         enable row level security;
-alter table track_artists  enable row level security;
-alter table contexts       enable row level security;
-alter table plays          enable row level security;
-alter table ingest_state   enable row level security;
-alter table ingest_runs    enable row level security;
-alter table player_samples enable row level security;
+alter table albums           enable row level security;
+alter table artists          enable row level security;
+alter table tracks           enable row level security;
+alter table track_artists    enable row level security;
+alter table contexts         enable row level security;
+alter table track_enrichment enable row level security;
+alter table track_tags       enable row level security;
+alter table artist_tags      enable row level security;
+alter table plays            enable row level security;
+alter table ingest_state     enable row level security;
+alter table ingest_runs      enable row level security;
+alter table player_samples   enable row level security;

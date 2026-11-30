@@ -14,6 +14,7 @@
 // tracks per cron run, so that ceiling is never close.
 
 import 'server-only';
+import { canonicalTag } from './tags';
 
 const BASE = 'https://ws.audioscrobbler.com/2.0/';
 const TIMEOUT_MS = 4000;
@@ -82,12 +83,20 @@ const JUNK_TAGS = new Set([
   'song',
   'songs',
   'all',
+  // Found in production: 'text' sat on exactly one artist at weight 100,
+  // because that artist had so few taggers one nonsense entry topped the
+  // scale. A df floor would catch it, but there is no reason to keep storing
+  // it. 'my top songs' describes a playlist, not music.
+  'text',
+  'my top songs',
 ]);
 
 function clean(raw: { name: string; count: string | number }[]): Tag[] {
-  return raw
+  const kept = raw
     .map((t) => ({
-      tag: String(t.name).trim().toLowerCase(),
+      // Canonicalized before filtering, so JUNK_TAGS is matched against the
+      // stored label rather than whichever spelling arrived.
+      tag: canonicalTag(String(t.name)),
       weight: Number(t.count) || 0,
     }))
     .filter(
@@ -99,7 +108,27 @@ function clean(raw: { name: string; count: string | number }[]): Tag[] {
         // Tags that are just a year ("2019") add nothing — release_date
         // already covers that, more reliably.
         !/^\d{4}$/.test(t.tag)
-    )
+    );
+
+  // Canonicalization can map two variants onto one label, so a single
+  // response may now contain the same tag twice — an artist tagged both
+  // 'j-pop' and 'jpop' yields 'j-pop' twice.
+  //
+  // This MUST be deduped before it reaches the database: the writes use
+  // `insert ... on conflict do update`, and Postgres raises "ON CONFLICT DO
+  // UPDATE command cannot affect row a second time" when one statement
+  // carries duplicate keys. Same failure mode the ingest hit with uniqueBy.
+  const best = new Map<string, number>();
+  for (const t of kept) {
+    const prev = best.get(t.tag);
+    if (prev === undefined || t.weight > prev) best.set(t.tag, t.weight);
+  }
+
+  // Sort explicitly rather than trusting the API's order to survive the
+  // merge — taking the top N by weight is the point of MAX_TAGS.
+  return [...best]
+    .map(([tag, weight]) => ({ tag, weight }))
+    .sort((a, b) => b.weight - a.weight)
     .slice(0, MAX_TAGS);
 }
 
