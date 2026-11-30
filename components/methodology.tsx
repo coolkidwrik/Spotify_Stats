@@ -229,3 +229,51 @@ export function MosaicMethodology() {
     </Methodology>
   );
 }
+
+export function ScoreMethodology() {
+  return (
+    <Methodology label="How the score works">
+      <p>
+        Every track I play reaches through its credited artists to their
+        Last.fm tags, and each tag accumulates a score: how much I play things
+        carrying it, weighted by how central it is to those artists. Plays
+        decay on a 90-day half-life so last spring doesn&rsquo;t outvote last
+        week, and <C>ln(1 + plays)</C> keeps one song on repeat from becoming
+        the entire picture.
+      </p>
+      <p>
+        Each tag is then divided by how common it is —{' '}
+        <C>ln(total artists / artists carrying it)</C>. <C>pop</C> sits on most
+        of my library and counts for almost nothing; <C>touhou</C> sits on two
+        artists and counts for a great deal. Without that step the profile is
+        just Last.fm&rsquo;s generic backbone, which is on everything and so
+        distinguishes nothing.
+      </p>
+      <p>
+        A pasted song is turned into the same shape, and the score is the
+        cosine between the two. The tags listed underneath aren&rsquo;t a
+        summary written afterwards — they are the individual terms of that
+        calculation, which is why their percentages add up.
+      </p>
+      <Caveat>
+        This measures distance from the middle of what I already play, not
+        whether I&rsquo;d like something. There are no negative examples
+        anywhere in it: I have a log of what I played and nothing at all about
+        what I skipped, disliked, or never came across. A song sitting dead in
+        the centre may be predictable rather than good.
+      </Caveat>
+      <Caveat>
+        Tags are crowd-sourced and carry crowd-sourced mistakes. Weight is
+        relative within an artist rather than absolute, so an artist with few
+        taggers can end up with a nonsense tag scoring 100. Tags on fewer than
+        two artists are discarded, as are tags that turn out to be an
+        artist&rsquo;s own name.
+      </Caveat>
+      <Caveat>
+        If a credited artist isn&rsquo;t in my listening history their tags are
+        fetched live, and the result says so. Those scores rest on one cold
+        lookup rather than on anything I&rsquo;ve actually played.
+      </Caveat>
+    </Methodology>
+  );
+}

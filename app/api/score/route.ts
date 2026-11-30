@@ -12,7 +12,7 @@
 
 import { spotifyJson, SpotifyAuthError } from '@/lib/spotify/client';
 import { sql } from '@/lib/db';
-import { getTasteVector, scoreTags } from '@/lib/stats/taste';
+import { getTasteVector, scoreTags, percentileOf } from '@/lib/stats/taste';
 import { getArtistTags, lastfmConfigured } from '@/lib/enrich/lastfm';
 import type { RawTrack } from '@/lib/spotify/types';
 
@@ -166,6 +166,17 @@ export async function GET(req: Request) {
           art: track.album?.images?.[0]?.url ?? null,
         },
         score: result.score,
+        /**
+         * Where this lands against the tracks actually played, 0-1.
+         *
+         * The number worth showing. A raw cosine of 0.30 sounds poor but can
+         * be near the ceiling for a song with few tags, because the taste
+         * vector spreads its mass over ~300 dimensions and a candidate can
+         * only touch the handful it carries. The percentile answers the
+         * question a person is really asking.
+         */
+        percentile: percentileOf(result.score, taste.libraryScores),
+        comparedWith: taste.libraryScores.length,
         drivers: result.drivers,
         detractors: result.detractors,
         // How much of this is grounded in your own listening versus looked up

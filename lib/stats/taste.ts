@@ -1,4 +1,4 @@
-// The taste vector, and scoring a candidate song against it.
+ // The taste vector, and scoring a candidate song against it.
 //
 // WHAT THIS IS
 // ------------
@@ -68,10 +68,51 @@ export interface TasteVector {
   weights: Map<string, number>;
   /** tag -> idf. Needed to weight a candidate on the same scale. */
   idf: Map<string, number>;
-  /** IDF for a tag the library has never seen. */
+  /**
+   * EVERY tag present in artist_tags, including the ones the filters above
+   * threw out.
+   *
+   * This exists to separate two cases that look identical from the outside
+   * and must not be treated the same:
+   *
+   *   - a tag the library FILTERED OUT ('rhombus', 'my top songs', 'glee
+   *     cast'). It carries no information by construction, so it must be
+   *     dropped from a candidate entirely.
+   *   - a tag the library has NEVER ENCOUNTERED ('brutal death metal'). That
+   *     is real evidence of distance and should count against the score.
+   *
+   * Conflating them is a serious scoring bug, not a rounding error. An
+   * excluded tag given the unknown IDF gets the LARGEST possible weight —
+   * ln(650) is about 6.5, against roughly 2.5 for an ordinary tag — so four
+   * of them contribute ~170 to a candidate's magnitude where eight real tags
+   * contribute ~12. The denominator becomes almost entirely junk and every
+   * score collapses by 3-4x.
+   */
+  libraryTags: Set<string>;
+  /** IDF for a tag the library has genuinely never seen. */
   unknownIdf: number;
   /** Distinct tags in the vector, for display. */
   size: number;
+  /**
+   * Every track in the library, scored against this vector, sorted ascending.
+   *
+   * The reference population. A raw cosine is close to meaningless on its own
+   * here: the vector is normalized across ~300 tags, so its mass is spread
+   * thin, and a song carrying 9 tags can only ever touch 9 of those
+   * dimensions. The ceiling for a 9-tag candidate is therefore around 0.4-0.5,
+   * not 1.0 — which makes a genuinely strong match read as "0.3" and look
+   * like a failure.
+   *
+   * Rather than pick a constant to divide by (a guess, and one that goes
+   * stale as the library grows), compare a new song against the distribution
+   * of songs actually played. "Higher than 84% of what I listen to" is a
+   * statement that means something and that recalibrates itself.
+   *
+   * These tracks fed the taste vector, so they score higher than a true
+   * holdout would. That is not a flaw here: the question being asked is
+   * precisely "how does this compare with what I actually play".
+   */
+  libraryScores: number[];
 }
 
 export interface TagContribution {
@@ -95,9 +136,29 @@ export interface ScoreResult {
 export const emptyTaste: TasteVector = {
   weights: new Map(),
   idf: new Map(),
+  libraryTags: new Set(),
   unknownIdf: 0,
   size: 0,
+  libraryScores: [],
 };
+
+/**
+ * Where a score falls in the library distribution, 0-1.
+ *
+ * Binary search over the sorted scores; returns the fraction of played tracks
+ * scoring at or below this one.
+ */
+export function percentileOf(score: number, sorted: number[]): number {
+  if (!sorted.length) return 0;
+  let lo = 0;
+  let hi = sorted.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (sorted[mid] <= score) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo / sorted.length;
+}
 
 // ---------------------------------------------------------------------------
 // Building the vector
@@ -182,9 +243,14 @@ export async function getTasteVector(): Promise<TasteVector> {
        order by affinity desc
     `;
 
-    const artistCount = await sql<{ n: number }[]>`
-      select count(distinct artist_name)::int as n from artists
-    `;
+    const [artistCount, allTags] = await Promise.all([
+      sql<{ n: number }[]>`
+        select count(distinct artist_name)::int as n from artists
+      `,
+      // Cheap, and needed to tell a filtered-out tag from an unseen one.
+      sql<{ tag: string }[]>`select distinct tag from artist_tags`,
+    ]);
+
     const n = artistCount[0]?.n ?? 0;
     if (!rows.length || n === 0) return emptyTaste;
 
@@ -209,18 +275,61 @@ export async function getTasteVector(): Promise<TasteVector> {
     const value: TasteVector = {
       weights,
       idf,
-      // An unseen tag is maximally rare by definition. Giving it the df=1
-      // value lets it reduce a candidate's score through the magnitude term
-      // rather than being silently ignored.
+      libraryTags: new Set(allTags.map((t) => t.tag)),
+      // A genuinely unseen tag is maximally rare by definition. Giving it the
+      // df=1 value lets it reduce a candidate's score through the magnitude
+      // term rather than being silently ignored. This applies ONLY to tags
+      // absent from libraryTags — see the note on that field.
       unknownIdf: Math.log(n),
       size: weights.size,
+      libraryScores: [],
     };
+
+    value.libraryScores = await scoreLibrary(value);
 
     cached = { value, expires: Date.now() + TTL_MS };
     return value;
   } catch (err) {
     console.error('[taste] failed to build vector:', err);
     return emptyTaste;
+  }
+}
+
+/**
+ * Score every track in the library against the vector, sorted ascending.
+ *
+ * One query for all track/tag pairs — roughly 8,000 rows — then the same
+ * scoreTags() the API uses, so the distribution and a live score are produced
+ * by identical arithmetic. Runs once per cache period alongside the vector.
+ */
+async function scoreLibrary(taste: TasteVector): Promise<number[]> {
+  try {
+    const rows = await sql<{ track_id: string; tag: string; weight: number }[]>`
+      select ta.track_id,
+             at2.tag,
+             max(coalesce(at2.weight, 0))::int as weight
+        from track_artists ta
+        join artist_tags at2 on at2.artist_id = ta.artist_id
+       group by ta.track_id, at2.tag
+    `;
+
+    const byTrack = new Map<string, { tag: string; weight: number }[]>();
+    for (const r of rows) {
+      const list = byTrack.get(r.track_id);
+      if (list) list.push({ tag: r.tag, weight: r.weight });
+      else byTrack.set(r.track_id, [{ tag: r.tag, weight: r.weight }]);
+    }
+
+    const scores: number[] = [];
+    for (const tags of byTrack.values()) {
+      const { score } = scoreTags(tags, taste);
+      if (score > 0) scores.push(score);
+    }
+
+    return scores.sort((a, b) => a - b);
+  } catch (err) {
+    console.warn('[taste] could not score library:', err);
+    return [];
   }
 }
 
@@ -255,8 +364,21 @@ export function scoreTags(
   }
 
   const vec = new Map<string, number>();
+
   for (const [tag, weight] of best) {
-    const idf = taste.idf.get(tag) ?? taste.unknownIdf;
+    const idf = taste.idf.get(tag);
+
+    if (idf === undefined) {
+      // Present in the library but outside the feature space — below the df
+      // floor, or an artist identifier. It was excluded precisely because it
+      // carries no similarity information, so it must not inflate the
+      // candidate's magnitude either. Drop it.
+      if (taste.libraryTags.has(tag)) continue;
+      // Genuinely novel. This one does count against the score.
+      vec.set(tag, (weight / 100) * taste.unknownIdf);
+      continue;
+    }
+
     vec.set(tag, (weight / 100) * idf);
   }
 
@@ -299,5 +421,14 @@ export function scoreTags(
     .slice(0, 5)
     .map((c) => ({ tag: c.tag, share: score > 0 ? c.share / score : 0 }));
 
-  return { score, drivers, detractors: detractors.slice(0, 5), matched, total: best.size };
+  return {
+    score,
+    drivers,
+    detractors: detractors.slice(0, 5),
+    matched,
+    // Tags actually scored: excludes the ones dropped as uninformative, so
+    // matched/total reads as real coverage rather than being dragged down by
+    // junk the scorer deliberately ignored.
+    total: vec.size,
+  };
 }

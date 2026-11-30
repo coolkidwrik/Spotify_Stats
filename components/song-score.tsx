@@ -1,5 +1,7 @@
 'use client';
 
+// components/song-score.tsx
+//
 // Paste a Spotify track link, get a similarity score against the taste
 // vector, with the tags that produced it.
 //
@@ -20,6 +22,8 @@ interface Driver {
 interface ScoreResponse {
   track: { id: string; name: string; artists: string[]; art: string | null };
   score: number;
+  percentile: number;
+  comparedWith: number;
   drivers: Driver[];
   detractors: string[];
   coverage: {
@@ -32,19 +36,26 @@ interface ScoreResponse {
 }
 
 /**
- * Cosine similarity over a sparse, IDF-weighted vector does not use the top
- * of its range — two genuinely similar songs land around 0.4-0.6, not 0.9.
- * Presenting the raw value would make everything look like a poor match, so
- * the scale is stretched for display. The underlying number is unchanged; it
- * is the labels that carry the meaning.
+ * The displayed number is a PERCENTILE against tracks actually played, not
+ * the raw cosine.
+ *
+ * The cosine alone is unreadable. The taste vector is normalized across ~300
+ * tags, so a song carrying 9 of them can only touch 9 dimensions, and the
+ * ceiling for such a candidate sits near 0.4-0.5 rather than 1.0. A genuine
+ * favourite scores about 0.30 — which, shown as a percentage, reads as a
+ * failing grade.
+ *
+ * Dividing by a hand-picked constant was the first attempt and it was just a
+ * guess that would go stale as the library grew. Comparing against the actual
+ * distribution is self-calibrating and says something true: this song sits
+ * above N% of what I listen to.
  */
-function verdict(score: number): { label: string; pct: number } {
-  const pct = Math.round(Math.min(1, score / 0.6) * 100);
-  if (score >= 0.45) return { label: 'Squarely your thing', pct };
-  if (score >= 0.3) return { label: 'Close to your taste', pct };
-  if (score >= 0.18) return { label: 'Some overlap', pct };
-  if (score >= 0.08) return { label: 'A stretch', pct };
-  return { label: 'Nothing like what you play', pct };
+function verdict(percentile: number): string {
+  if (percentile >= 0.9) return 'Right in the middle of your taste';
+  if (percentile >= 0.7) return 'Very much your kind of thing';
+  if (percentile >= 0.45) return 'Fits comfortably';
+  if (percentile >= 0.2) return 'Some overlap';
+  return 'Unlike most of what you play';
 }
 
 export function SongScore() {
@@ -73,7 +84,8 @@ export function SongScore() {
     }
   }
 
-  const v = result ? verdict(result.score) : null;
+  const pct = result ? Math.round(result.percentile * 100) : 0;
+  const label = result ? verdict(result.percentile) : null;
 
   return (
     <div className="mx-auto w-full max-w-2xl">
@@ -98,7 +110,7 @@ export function SongScore() {
 
       {error && <p className="mt-6 text-base text-white/50">{error}</p>}
 
-      {result && v && (
+      {result && label && (
         <div className="mt-10">
           <div className="flex items-center gap-5">
             {result.track.art && (
@@ -122,18 +134,20 @@ export function SongScore() {
           </div>
 
           <div className="mt-8">
-            <div className="flex items-baseline justify-between">
-              <span className="text-2xl font-bold tracking-tight">
-                {v.label}
-              </span>
-              <span className="text-base text-white/40">{v.pct}%</span>
+            <div className="flex items-baseline justify-between gap-4">
+              <span className="text-2xl font-bold tracking-tight">{label}</span>
+              <span className="shrink-0 text-base text-white/40">{pct}%</span>
             </div>
             <div className="mt-3 h-2 w-full overflow-hidden rounded-full bg-white/10">
               <div
                 className="h-full rounded-full transition-[width] duration-700"
-                style={{ width: `${v.pct}%`, background: 'var(--accent)' }}
+                style={{ width: `${pct}%`, background: 'var(--accent)' }}
               />
             </div>
+            <p className="mt-3 text-sm text-white/35">
+              Sits above {pct}% of the {result.comparedWith.toLocaleString()}{' '}
+              tracks I&rsquo;ve actually played.
+            </p>
           </div>
 
           {result.drivers.length > 0 && (

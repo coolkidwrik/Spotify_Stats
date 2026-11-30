@@ -32,6 +32,7 @@ import { AgeHistogram, Mosaic } from '@/components/stats-panels';
 import { ListeningClock } from '@/components/listening-clock';
 import { ContextSources, PeriodReport } from '@/components/listening-panels';
 import { CollectionStatus } from '@/components/collection-status';
+import { SongScore } from '@/components/song-score';
 import {
   DailyMethodology,
   WeeklyMethodology,
@@ -40,6 +41,7 @@ import {
   SourcesMethodology,
   AgeMethodology,
   MosaicMethodology,
+  ScoreMethodology,
 } from '@/components/methodology';
 
 /**
@@ -246,6 +248,20 @@ export default async function Home() {
           </h2>
           <Mosaic urls={art} label={MOSAIC_LABEL} />
           <MosaicMethodology />
+        </section>
+
+        {/* Score a song ----------------------------------------------------
+            Last on purpose. Everything above builds the picture this section
+            then lets you use — and it is the only part of the page that does
+            something rather than reporting something. */}
+        <section id="score" className="py-20 sm:py-28">
+          <SectionTitle center>Would I like it?</SectionTitle>
+          <p className="mx-auto mb-10 max-w-2xl text-center text-base text-white/50 sm:text-left">
+            Paste a Spotify song and I&rsquo;ll compare it against everything
+            I&rsquo;ve actually listened to.
+          </p>
+          <SongScore />
+          <ScoreMethodology />
         </section>
       </main>
     </div>
