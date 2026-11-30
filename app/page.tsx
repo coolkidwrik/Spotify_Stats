@@ -130,6 +130,14 @@ export default async function Home() {
   const age = unwrap<ListeningAge>(8, emptyListeningAge);
 
   const { tracks, artists, lastPlayed } = spotify;
+
+  // react-hooks/purity flags Date.now() in render, and for a Client Component
+  // that is correct. This is a Server Component, and the value is deliberately
+  // "when this page was rendered" rather than "now" — which is why it is named
+  // serverNow where it is consumed. With revalidate = 600 the HTML can be up
+  // to ten minutes old by the time it is served, so both consumers correct to
+  // the client clock after hydration rather than trusting this.
+  // eslint-disable-next-line react-hooks/purity
   const now = Date.now();
 
   return (
