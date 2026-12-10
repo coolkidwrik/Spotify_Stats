@@ -18,7 +18,7 @@ against a profile built from what I actually listen to.
 
 [![CI](https://github.com/coolkidwrik/Spotify_Stats/actions/workflows/ci.yml/badge.svg)](https://github.com/coolkidwrik/Spotify_Stats/actions/workflows/ci.yml)
 
-**Live:** [spotify-stats.vercel.app](https://ckwrik-spotify-stats.vercel.app)
+**Live:** [ckwrik-spotify-stats.vercel.app](https://ckwrik-spotify-stats.vercel.app)
 
 ---
 
