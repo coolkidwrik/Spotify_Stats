@@ -295,6 +295,60 @@ Three weightings, each solving a specific failure:
    `touhou` counts for a great deal. Without this the vector is dominated by
    tags that are on everything and therefore distinguish nothing.
 
+### Scoring a song against the library
+
+Both vectors live in the same ~300-dimensional space. A song is not a shorter
+list — it is the same list with zeros in the ~290 tags it does not carry. Only
+shared tags contribute to the numerator; each vector's full length goes in the
+denominator.
+
+**That caps the score far below 1.** A cosine reaches 1 only when two vectors
+are parallel — identical proportions in every dimension — and a song is zero
+wherever the profile has mass it does not share. For a song carrying tag set
+`T`, the real ceiling is the length of the profile restricted to `T`:
+
+```
+ceiling = √( Σ taste[t]²  for t in T )
+```
+
+A song can only ever express the part of a profile living inside its own tags.
+In practice a 9-tag song tops out near 0.4–0.5. In testing, a candidate scored
+**0.655 against a ceiling of 0.658** — 99.5% of everything physically available
+to it — and a raw percentage would have displayed that as "66%".
+
+**Dividing by that ceiling is the obvious fix, and it is wrong.** A song tagged
+only `pop` has a ceiling of 0.021, because `pop` is precisely where the profile
+has no mass, and it trivially reaches it — ratio 1.000. The most generic song
+imaginable would read as a perfect match. Ceiling-normalising answers "did this
+song use its tags well?" rather than "is this my kind of music?"
+
+**So the reference population is the library itself.** Every track ever played
+is scored by the identical function, the results are sorted, and a candidate is
+located in that distribution by binary search. The number displayed is the
+fraction of played tracks scoring at or below it.
+
+Sparsity is then cancelled rather than corrected for: every track in the
+comparison set faces exactly the same geometry as the candidate.
+
+| displayed | meaning |
+|---|---|
+| 0% | Scores below every track in the library — usually no tag overlap at all. |
+| 100% | Matches or beats the single highest-scoring track ever played. A real, moving bar rather than a theoretical 1.0. |
+| 90–100% | Compressed. Library scores cluster at the top, so 96% and 100% are nearly the same song. The lower range discriminates far better. |
+
+The distribution is built once per cache period alongside the vector: one query
+for all track/tag pairs, then the same `scoreTags()` the API uses, so a live
+score and the distribution can never diverge. Measured at this library's scale
+it is ~230 ms for ~1,000 tracks, and it runs concurrently with the Spotify
+fetch, so it hides behind a call that takes longer anyway. Placing a candidate
+in the sorted array afterwards costs about 2 microseconds.
+
+One deliberate property: this is **not a holdout set**. Those tracks fed the
+taste vector, so they score higher than unfamiliar music would. That is the
+point — the question being asked is "how does this compare with what I
+actually play", and the honest comparison set for that question is what I
+actually play.
+
 ### Two bugs worth recording
 
 **Filtered ≠ unseen.** The scorer treated any tag missing from the taste
@@ -305,13 +359,11 @@ candidate's magnitude where eight real tags contributed ~12. Every score
 collapsed by 3–4×. A tag the library *filtered out* carries no information and
 must be dropped; only a genuinely *unseen* tag should count against a song.
 
-**A cosine is not a percentage.** The taste vector spreads across ~300 tags,
-so a song carrying 9 tags can only touch 9 dimensions; the ceiling for such a
-candidate is around 0.4–0.5, not 1.0. Displaying the raw cosine made a strong
-match read as "30%". Dividing by a hand-picked constant was the first attempt
-and it was simply a guess that would go stale as the library grew. The score
-is now reported as a **percentile against every track actually played** — self
--calibrating, and a statement that means something.
+**A cosine is not a percentage.** The first version displayed the raw cosine,
+which made a genuinely strong match read as "30%" for the geometric reasons
+above. The second attempt divided by a hand-picked constant — a guess that
+would have gone stale as the library grew. Only the third, the percentile
+against the library's own distribution, is self-calibrating.
 
 ### What it does not do
 
